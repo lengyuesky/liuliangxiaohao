@@ -93,7 +93,7 @@ func TestWindowNextStart(t *testing.T) {
 
 func TestLoadConfigDefaults(t *testing.T) {
 	// 清空相关环境变量
-	for _, k := range []string{"CONCURRENCY", "TRAFFIC_LIMIT_GB", "DURATION", "RATE_LIMIT",
+	for _, k := range []string{"CONCURRENCY", "DAILY_LIMIT_GB", "DURATION", "RATE_LIMIT",
 		"SCHEDULE", "URLS_FILE", "MAX_FAILURES", "LOG_INTERVAL", "COOLDOWN"} {
 		os.Unsetenv(k)
 	}
@@ -101,7 +101,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
-	if cfg.Concurrency != 4 || cfg.TrafficLimit != 0 || cfg.Duration != 0 ||
+	if cfg.Concurrency != 4 || cfg.DailyLimit != 0 || cfg.Duration != 0 ||
 		cfg.RateLimit != 0 || cfg.Schedule != nil || cfg.MaxFailures != 5 {
 		t.Errorf("默认配置不符: %+v", cfg)
 	}
@@ -109,7 +109,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 
 func TestLoadConfigEnv(t *testing.T) {
 	t.Setenv("CONCURRENCY", "8")
-	t.Setenv("TRAFFIC_LIMIT_GB", "100")
+	t.Setenv("DAILY_LIMIT_GB", "100")
 	t.Setenv("DURATION", "2h")
 	t.Setenv("RATE_LIMIT", "50")
 	t.Setenv("SCHEDULE", "23:00-02:00")
@@ -117,7 +117,7 @@ func TestLoadConfigEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
-	if cfg.Concurrency != 8 || cfg.TrafficLimit != 100 || cfg.Duration != 2*time.Hour ||
+	if cfg.Concurrency != 8 || cfg.DailyLimit != 100 || cfg.Duration != 2*time.Hour ||
 		cfg.RateLimit != 50 || cfg.Schedule == nil || cfg.Schedule.Start != 23*3600 {
 		t.Errorf("环境变量配置不符: %+v", cfg)
 	}

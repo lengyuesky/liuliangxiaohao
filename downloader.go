@@ -22,11 +22,12 @@ const (
 
 // Downloader 下载执行器。
 type Downloader struct {
-	pool   *SourcePool
-	stats  *Stats
-	cfg    *Config
-	client *http.Client
-	logger *log.Logger
+	pool    *SourcePool
+	stats   *Stats
+	cfg     *Config
+	client  *http.Client
+	logger  *log.Logger
+	limiter *Limiter // 全局共享限速器（RATE_LIMIT>0 时非 nil）
 }
 
 // NewDownloader 创建下载器。
@@ -37,12 +38,17 @@ func NewDownloader(pool *SourcePool, stats *Stats, cfg *Config, logger *log.Logg
 		ResponseHeaderTimeout: requestTimeout,
 		DisableCompression:    true,
 	}
+	var limiter *Limiter
+	if cfg.RateLimit > 0 {
+		limiter = newLimiter(float64(cfg.RateLimit) * (1 << 20))
+	}
 	return &Downloader{
-		pool:   pool,
-		stats:  stats,
-		cfg:    cfg,
-		client: &http.Client{Transport: transport},
-		logger: logger,
+		pool:    pool,
+		stats:   stats,
+		cfg:     cfg,
+		client:  &http.Client{Transport: transport},
+		logger:  logger,
+		limiter: limiter,
 	}
 }
 
@@ -96,10 +102,10 @@ func (d *Downloader) downloadOne(ctx context.Context, src *Source) error {
 		return fmt.Errorf("HTTP 状态码 %d", resp.StatusCode)
 	}
 
-	// 数据读取链：限速 -> 空闲超时保护
+	// 数据读取链：全局限速 -> 空闲超时保护
 	var r io.Reader = resp.Body
-	if d.cfg.RateLimit > 0 {
-		r = newRateLimiter(resp.Body, float64(d.cfg.RateLimit)*(1<<20))
+	if d.limiter != nil {
+		r = &limitedReader{r: resp.Body, l: d.limiter}
 	}
 	guard := &idleGuard{r: r, timeout: idleTimeout, cancel: cancel}
 	r = guard
@@ -195,12 +201,11 @@ func (g *idleGuard) startWatch() {
 	}()
 }
 
-// rateLimiter 基于真实时间的令牌桶限速器：平均速率不超过 bytesPerSec。
+// Limiter 全局共享令牌桶限速器：所有下载连接的总速率不超过 bytesPerSec。
 // 允许小额（deficit=1MB）透支，透支超限后一次性休眠补齐差额，把频繁的微秒级
 // sleep 合并为低频的毫秒级 sleep，规避操作系统 sleep 精度导致的速率损失；
 // 每次休眠后以真实时间重新记账，长期平均速率保持精确。
-type rateLimiter struct {
-	r           io.Reader
+type Limiter struct {
 	bytesPerSec float64
 	burst       float64 // 额度上限（字节），防止长期休眠后的突发
 	deficit     float64 // 允许透支额度（字节）
@@ -211,10 +216,9 @@ type rateLimiter struct {
 
 const rateJitter = 1 << 20 // 允许的速率抖动（突发/透支）1MB
 
-// newRateLimiter 创建限速器。
-func newRateLimiter(r io.Reader, bytesPerSec float64) *rateLimiter {
-	return &rateLimiter{
-		r:           r,
+// newLimiter 创建全局限速器。
+func newLimiter(bytesPerSec float64) *Limiter {
+	return &Limiter{
 		bytesPerSec: bytesPerSec,
 		burst:       rateJitter,
 		deficit:     rateJitter,
@@ -222,36 +226,39 @@ func newRateLimiter(r io.Reader, bytesPerSec float64) *rateLimiter {
 	}
 }
 
-func (rl *rateLimiter) Read(p []byte) (int, error) {
-	n, err := rl.r.Read(p)
-	if n > 0 {
-		rl.wait(float64(n))
-	}
-	return n, err
-}
-
-// wait 结算本次读取 n 字节所需的时间额度，透支超限则批量休眠补齐。
-func (rl *rateLimiter) wait(n float64) {
-	rl.mu.Lock()
+// Wait 结算读取 n 字节所需的时间额度，透支超限则批量休眠补齐。
+// 休眠期间持有锁：防止其他调用方把本次休眠时间重复计入额度
+// （若锁内结算 + 锁外休眠，并发调用时总速率会放大数倍）。
+func (l *Limiter) Wait(n float64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	now := time.Now()
-	rl.allowance += now.Sub(rl.last).Seconds() * rl.bytesPerSec
-	if rl.allowance > rl.burst {
-		rl.allowance = rl.burst
+	l.allowance += now.Sub(l.last).Seconds() * l.bytesPerSec
+	if l.allowance > l.burst {
+		l.allowance = l.burst
 	}
-	rl.last = now
-	rl.allowance -= n
+	l.last = now
+	l.allowance -= n
 
-	if rl.allowance >= -rl.deficit {
-		rl.mu.Unlock()
+	if l.allowance >= -l.deficit {
 		return // 未透支超限，无需休眠
 	}
-	need := -rl.allowance / rl.bytesPerSec // 从当前透支补齐到 0
-	rl.allowance = 0
-	rl.mu.Unlock()
-
+	need := -l.allowance / l.bytesPerSec // 从当前透支补齐到 0
+	l.allowance = 0
 	time.Sleep(time.Duration(need * float64(time.Second)))
+	l.last = time.Now() // 以真实睡眠时间为准，自校正精度误差
+}
 
-	rl.mu.Lock()
-	rl.last = time.Now() // 以真实睡眠时间为准，自校正精度误差
-	rl.mu.Unlock()
+// limitedReader 包装单个连接的读取，读后向全局限速器结算。
+type limitedReader struct {
+	r io.Reader
+	l *Limiter
+}
+
+func (lr *limitedReader) Read(p []byte) (int, error) {
+	n, err := lr.r.Read(p)
+	if n > 0 {
+		lr.l.Wait(float64(n))
+	}
+	return n, err
 }

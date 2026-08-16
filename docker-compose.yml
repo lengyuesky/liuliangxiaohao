@@ -7,11 +7,11 @@ services:
     restart: unless-stopped
     environment:
       - TZ=Asia/Shanghai
-      # - CONCURRENCY=8        # 并发下载数（千兆可调大）
-      # - TRAFFIC_LIMIT_GB=200 # 总配额，达到后退出；0=不限
-      # - DURATION=2h          # 运行时长；0=不限
-      # - RATE_LIMIT=50        # 每连接限速 MB/s；0=不限
-      # - SCHEDULE=23:00-07:00 # 每日窗口，支持跨天；留空=一直运行
+      # - CONCURRENCY=8          # 并发下载数（千兆可调大）
+      # - DAILY_LIMIT_GB=200     # 每日配额，达额暂停、次日 0 点自动恢复；0=不限
+      # - RATE_LIMIT=50          # 全局总限速 MB/s（所有连接共享）；0=不限
+      # - SCHEDULE=23:00-07:00   # 每日窗口，支持跨天；留空=一直运行
+      # - DURATION=2h            # 进程最长存活（墙钟，含等待）；0=长期运行
       # - URLS_FILE=/app/urls.txt # 自定义源列表
     # 自定义下载源（可选，覆盖内置国内源）
     # volumes:

@@ -5,10 +5,20 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // 内嵌时区数据库，容器内 TZ 环境变量生效，无需系统 tzdata 包
+)
+
+// stopReason 一次下载会话的停止原因。
+type stopReason int
+
+const (
+	stopQuit       stopReason = iota // 收到信号或 DURATION 耗尽：整个程序退出
+	stopWindow                       // 调度窗口结束：等待下一窗口
+	stopDailyLimit                   // 今日配额已用完：等待次日 0 点恢复
 )
 
 func main() {
@@ -24,8 +34,8 @@ func main() {
 		log.Fatalf("加载 URL 列表失败: %v", err)
 	}
 
-	log.Printf("宽带下行流量消耗器启动 | 并发=%d 源数量=%d 限速=%dMB/s 配额=%dGB 时长=%s 调度=%s",
-		cfg.Concurrency, len(urls), cfg.RateLimit, cfg.TrafficLimit, cfg.Duration, scheduleStr(cfg.Schedule))
+	log.Printf("宽带下行流量消耗器启动（长期运行）| 并发=%d 源数量=%d 总限速=%dMB/s 每日配额=%dGB 时长=%s 调度=%s",
+		cfg.Concurrency, len(urls), cfg.RateLimit, cfg.DailyLimit, cfg.Duration, scheduleStr(cfg.Schedule))
 	for i, u := range urls {
 		log.Printf("  源[%d] %s", i+1, u)
 	}
@@ -37,35 +47,75 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// 主循环：等待窗口 -> 运行会话 -> 检查退出条件
+	wallStart := time.Now() // 墙钟起点：DURATION 按此计算（含等待，保证可退出）
+
+	// 主循环：等待窗口 -> 运行会话 -> 按原因等待恢复或退出
 	for {
 		// 1) 等待调度窗口开始
 		if cfg.Schedule != nil {
 			if wait := cfg.Schedule.NextStart(time.Now()); wait > 0 {
 				log.Printf("当前在调度窗口外（窗口 %s），%s 后开始消耗流量", cfg.Schedule, wait.Round(time.Second))
-				select {
-				case <-ctx.Done():
-					log.Printf("收到退出信号，程序结束")
+				if !waitUntil(ctx, time.Now().Add(wait), wallStart, cfg) {
+					log.Printf("收到退出信号或时长耗尽，程序结束")
 					return
-				case <-time.After(wait):
 				}
 			}
 		}
 
-		// 2) 运行一个会话，返回是否应整体退出
-		quit := runSession(ctx, cfg, stats, pool, dl)
-		if quit {
-			break
-		}
-		log.Printf("调度窗口结束，等待下一窗口")
-	}
+		// 2) 运行一个会话
+		reason := runSession(ctx, cfg, stats, pool, dl, wallStart)
+		switch reason {
+		case stopQuit:
+			printSummary(cfg, stats, pool)
+			return
 
-	printSummary(cfg, stats, pool)
+		case stopWindow:
+			log.Printf("调度窗口结束，等待下一窗口")
+
+		case stopDailyLimit:
+			// 等到次日 0 点后自动恢复（进程保持运行）
+			target := time.Now().Add(nextDay(time.Now()))
+			log.Printf("今日配额 %dGB 已用完，%s 后自动恢复", cfg.DailyLimit, nextDay(time.Now()).Round(time.Second))
+			if !waitUntil(ctx, target, wallStart, cfg) {
+				printSummary(cfg, stats, pool)
+				return
+			}
+		}
+	}
 }
 
-// runSession 运行一轮下载会话，直到窗口结束/配额达成/时长耗尽/收到信号。
-// 返回 true 表示整个程序应退出。
-func runSession(ctx context.Context, cfg *Config, stats *Stats, pool *SourcePool, dl *Downloader) bool {
+// waitUntil 阻塞等待到 target 时刻，期间响应退出信号与 DURATION（墙钟）。
+// 返回 false 表示应退出程序。
+func waitUntil(ctx context.Context, target, wallStart time.Time, cfg *Config) bool {
+	for {
+		remaining := time.Until(target)
+		if remaining <= 0 {
+			return true
+		}
+		if cfg.Duration > 0 {
+			if wallLeft := cfg.Duration - time.Since(wallStart); wallLeft < remaining {
+				remaining = wallLeft // 提前醒来检查时长
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(remaining):
+			if cfg.Duration > 0 && time.Since(wallStart) >= cfg.Duration {
+				return false
+			}
+		}
+	}
+}
+
+// nextDay 返回从 t 起到明天 00:00:01 的时长（1 秒缓冲避免 0 点边界竞态）。
+func nextDay(t time.Time) time.Duration {
+	midnight := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 1, 0, t.Location()).Add(24 * time.Hour)
+	return midnight.Sub(t)
+}
+
+// runSession 运行一轮下载会话，直到窗口结束/每日配额用完/时长耗尽/收到信号。
+func runSession(ctx context.Context, cfg *Config, stats *Stats, pool *SourcePool, dl *Downloader, wallStart time.Time) stopReason {
 	sessionStart := time.Now()
 
 	// 启动统计日志
@@ -88,39 +138,38 @@ func runSession(ctx context.Context, cfg *Config, stats *Stats, pool *SourcePool
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
+	// 会话停止后统一收尾
+	finish := func() {
+		cancel()
+		wg.Wait()
+		stats.AddRun(time.Since(sessionStart))
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			log.Printf("收到退出信号，正在停止下载...")
-			cancel()
-			wg.Wait()
-			stats.AddRun(time.Since(sessionStart))
-			return true
+			finish()
+			return stopQuit
 
 		case <-ticker.C:
-			// 配额达成
-			if cfg.TrafficLimit > 0 && stats.TotalBytes() >= cfg.TrafficLimit*(1<<30) {
-				log.Printf("已达成流量配额 %dGB，停止下载", cfg.TrafficLimit)
-				cancel()
-				wg.Wait()
-				stats.AddRun(time.Since(sessionStart))
-				return true
+			// 今日配额已用完（按本地自然日，0 点自动重置）
+			if cfg.DailyLimit > 0 && stats.DayBytes() >= cfg.DailyLimit*(1<<30) {
+				log.Printf("今日配额 %dGB 已用完，暂停下载", cfg.DailyLimit)
+				finish()
+				return stopDailyLimit
 			}
-			// 时长耗尽（含此前各会话累计）
-			if cfg.Duration > 0 && stats.RunTotal()+time.Since(sessionStart) >= cfg.Duration {
+			// 时长耗尽（墙钟，含调度等待；调试用，长期运行不设置）
+			if cfg.Duration > 0 && time.Since(wallStart) >= cfg.Duration {
 				log.Printf("已达运行时长 %s，停止下载", cfg.Duration)
-				cancel()
-				wg.Wait()
-				stats.AddRun(time.Since(sessionStart))
-				return true
+				finish()
+				return stopQuit
 			}
 			// 调度窗口结束
 			if cfg.Schedule != nil && !cfg.Schedule.Contains(time.Now()) {
 				log.Printf("调度窗口结束，暂停下载")
-				cancel()
-				wg.Wait()
-				stats.AddRun(time.Since(sessionStart))
-				return false
+				finish()
+				return stopWindow
 			}
 		}
 	}
@@ -135,10 +184,14 @@ func statsLogger(cfg *Config, stats *Stats, pool *SourcePool, sessionStart time.
 		case <-done:
 			return
 		case <-ticker.C:
-			totalGB, speed := stats.Snapshot()
+			_, speed := stats.Snapshot()
 			run := stats.RunTotal() + time.Since(sessionStart)
-			log.Printf("[统计] 本次运行 %s | 累计 %.2f GB | 当前速度 %.1f MB/s | 活跃连接 %d/%d",
-				run.Round(time.Second), totalGB, speed, stats.Active(), cfg.Concurrency)
+			quotaStr := "不限"
+			if cfg.DailyLimit > 0 {
+				quotaStr = strconv.FormatInt(cfg.DailyLimit, 10)
+			}
+			log.Printf("[统计] 今日 %.2f/%s GB | 本次运行 %s | 当前速度 %.1f MB/s | 活跃连接 %d/%d",
+				float64(stats.DayBytes())/(1<<30), quotaStr, run.Round(time.Second), speed, stats.Active(), cfg.Concurrency)
 		}
 	}
 }

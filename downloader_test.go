@@ -14,13 +14,13 @@ import (
 func newTestEnv(t *testing.T, urls []string) (*Config, *Stats, *SourcePool, *Downloader) {
 	t.Helper()
 	cfg := &Config{
-		Concurrency:  2,
-		TrafficLimit: 0,
-		Duration:     0,
-		RateLimit:    0,
-		MaxFailures:  3,
-		CoolDown:     time.Second,
-		LogInterval:  time.Second,
+		Concurrency: 2,
+		DailyLimit:  0,
+		Duration:    0,
+		RateLimit:   0,
+		MaxFailures: 3,
+		CoolDown:    time.Second,
+		LogInterval: time.Second,
 	}
 	stats := newStats()
 	pool := newSourcePool(urls, cfg.MaxFailures, cfg.CoolDown)

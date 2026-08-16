@@ -10,15 +10,15 @@ import (
 
 // Config 程序全部配置，来自环境变量（均有默认值）。
 type Config struct {
-	Concurrency  int           // 并发下载 goroutine 数
-	TrafficLimit int64         // 总流量配额（GB），0 表示不限
-	Duration     time.Duration // 总运行时长，0 表示不限
-	RateLimit    int           // 每连接限速（MB/s），0 表示不限
-	Schedule     *Window       // 每日运行窗口，nil 表示一直运行
-	URLsFile     string        // 自定义 URL 列表文件路径，空表示使用内置列表
-	MaxFailures  int           // 单源连续失败达到该次数后冷却
-	CoolDown     time.Duration // 源冷却时长
-	LogInterval  time.Duration // 统计日志输出间隔
+	Concurrency int           // 并发下载 goroutine 数
+	DailyLimit  int64         // 每日流量配额（GB，按本地自然日 0 点重置），0 表示不限
+	Duration    time.Duration // 总运行时长（调试用），0 表示长期运行
+	RateLimit   int           // 全局总限速（MB/s，所有连接共享），0 表示不限
+	Schedule    *Window       // 每日运行窗口，nil 表示一直运行
+	URLsFile    string        // 自定义 URL 列表文件路径，空表示使用内置列表
+	MaxFailures int           // 单源连续失败达到该次数后冷却
+	CoolDown    time.Duration // 源冷却时长
+	LogInterval time.Duration // 统计日志输出间隔
 }
 
 // Window 每日运行窗口（本地时区），支持跨天，如 23:00-02:00。
@@ -70,25 +70,25 @@ func (w *Window) String() string {
 // loadConfig 从环境变量加载配置，非法值直接报错退出。
 func loadConfig() (*Config, error) {
 	cfg := &Config{
-		Concurrency:  4,
-		TrafficLimit: 0,
-		Duration:     0,
-		RateLimit:    0,
-		URLsFile:     "",
-		MaxFailures:  5,
-		CoolDown:     60 * time.Second,
-		LogInterval:  10 * time.Second,
+		Concurrency: 4,
+		DailyLimit:  0,
+		Duration:    0,
+		RateLimit:   0,
+		URLsFile:    "",
+		MaxFailures: 5,
+		CoolDown:    60 * time.Second,
+		LogInterval: 10 * time.Second,
 	}
 
 	var err error
 	if cfg.Concurrency, err = envInt("CONCURRENCY", cfg.Concurrency); err != nil {
 		return nil, err
 	}
-	limitGB, err := envInt("TRAFFIC_LIMIT_GB", 0)
+	limitGB, err := envInt("DAILY_LIMIT_GB", 0)
 	if err != nil {
 		return nil, err
 	}
-	cfg.TrafficLimit = int64(limitGB)
+	cfg.DailyLimit = int64(limitGB)
 	if cfg.RateLimit, err = envInt("RATE_LIMIT", cfg.RateLimit); err != nil {
 		return nil, err
 	}
@@ -126,8 +126,8 @@ func loadConfig() (*Config, error) {
 	if cfg.Concurrency < 1 || cfg.Concurrency > 256 {
 		return nil, fmt.Errorf("CONCURRENCY 必须在 1-256 之间，当前 %d", cfg.Concurrency)
 	}
-	if cfg.TrafficLimit < 0 || cfg.RateLimit < 0 || cfg.MaxFailures < 1 {
-		return nil, fmt.Errorf("TRAFFIC_LIMIT_GB / RATE_LIMIT 不能为负，MAX_FAILURES 必须 >= 1")
+	if cfg.DailyLimit < 0 || cfg.RateLimit < 0 || cfg.MaxFailures < 1 {
+		return nil, fmt.Errorf("DAILY_LIMIT_GB / RATE_LIMIT 不能为负，MAX_FAILURES 必须 >= 1")
 	}
 	return cfg, nil
 }

@@ -12,7 +12,8 @@ func TestRateLimiterAccuracy(t *testing.T) {
 	for _, rate := range []float64{10, 50, 100} {
 		size := int64(rate) * (1 << 20) * 2 // 2 秒的量
 		src := bytes.NewReader(make([]byte, size))
-		rl := newRateLimiter(src, rate*(1<<20))
+		lim := newLimiter(rate * (1 << 20))
+		rl := &limitedReader{r: src, l: lim}
 		start := time.Now()
 		n, err := io.Copy(io.Discard, rl)
 		elapsed := time.Since(start)
