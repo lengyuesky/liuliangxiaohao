@@ -1,0 +1,9 @@
+.git
+.gitignore
+.github
+*.md
+*.log
+data/
+Dockerfile
+docker-compose.yml
+urls.example.txt

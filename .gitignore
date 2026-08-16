@@ -1,0 +1,14 @@
+# 构建产物与临时文件
+/trafficburner
+*.exe
+*.test
+*.out
+
+# 编辑器
+.idea/
+.vscode/
+*.swp
+
+# 本地数据
+data/
+*.log

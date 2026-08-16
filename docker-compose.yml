@@ -1,0 +1,18 @@
+# 无配置启动：所有参数都有默认值，按需取消注释调整
+services:
+  trafficburner:
+    build: .
+    image: liuliangxiaohao:latest
+    container_name: trafficburner
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+      # - CONCURRENCY=8        # 并发下载数（千兆可调大）
+      # - TRAFFIC_LIMIT_GB=200 # 总配额，达到后退出；0=不限
+      # - DURATION=2h          # 运行时长；0=不限
+      # - RATE_LIMIT=50        # 每连接限速 MB/s；0=不限
+      # - SCHEDULE=23:00-07:00 # 每日窗口，支持跨天；留空=一直运行
+      # - URLS_FILE=/app/urls.txt # 自定义源列表
+    # 自定义下载源（可选，覆盖内置国内源）
+    # volumes:
+    #   - ./urls.txt:/app/urls.txt:ro
