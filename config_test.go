@@ -6,104 +6,19 @@ import (
 	"time"
 )
 
-// at 构造本地时区的指定时刻。
-func at(h, m, s int) time.Time {
-	return time.Date(2026, 8, 16, h, m, s, 0, time.Local)
-}
-
-func TestParseWindow(t *testing.T) {
-	cases := []struct {
-		in     string
-		wantOK bool
-		start  int
-		end    int
-	}{
-		{"01:00-07:00", true, 3600, 7 * 3600},
-		{"23:00-02:00", true, 23 * 3600, 2 * 3600}, // 跨天
-		{"00:00-23:59", true, 0, 23*3600 + 59*60},
-		{"", false, 0, 0},
-		{"01:00", false, 0, 0},
-		{"01:00-", false, 0, 0},
-		{"25:00-26:00", false, 0, 0},
-		{"1:00-2:00", false, 0, 0}, // 必须 HH:MM
-		{"01:00-01:00", false, 0, 0},
-		{"01:60-02:00", false, 0, 0},
-	}
-	for _, c := range cases {
-		w, err := parseWindow(c.in)
-		if c.wantOK && (err != nil || w.Start != c.start || w.End != c.end) {
-			t.Errorf("parseWindow(%q) = %+v, %v; want start=%d end=%d", c.in, w, err, c.start, c.end)
-		}
-		if !c.wantOK && err == nil {
-			t.Errorf("parseWindow(%q) 应当报错", c.in)
-		}
-	}
-}
-
-func TestWindowContains(t *testing.T) {
-	w, _ := parseWindow("01:00-07:00")
-	wn, _ := parseWindow("23:00-02:00") // 跨天
-
-	cases := []struct {
-		w    *Window
-		t    time.Time
-		want bool
-	}{
-		{w, at(0, 59, 59), false},
-		{w, at(1, 0, 0), true},
-		{w, at(6, 59, 59), true},
-		{w, at(7, 0, 0), false},
-		{wn, at(22, 59, 59), false},
-		{wn, at(23, 0, 0), true},
-		{wn, at(1, 59, 59), true},
-		{wn, at(2, 0, 0), false},
-		{wn, at(12, 0, 0), false},
-	}
-	for _, c := range cases {
-		if got := c.w.Contains(c.t); got != c.want {
-			t.Errorf("Window(%s).Contains(%v) = %v, want %v", c.w, c.t, got, c.want)
-		}
-	}
-}
-
-func TestWindowNextStart(t *testing.T) {
-	w, _ := parseWindow("01:00-07:00")
-	wn, _ := parseWindow("23:00-02:00") // 跨天
-
-	cases := []struct {
-		w    *Window
-		t    time.Time
-		want time.Duration
-	}{
-		{w, at(0, 0, 0), time.Hour},                        // 窗口前 1 小时
-		{w, at(3, 0, 0), 0},                                // 窗口内
-		{w, at(7, 0, 0), 18 * time.Hour},                   // 窗口刚结束，等明天 01:00
-		{w, at(20, 30, 0), 4*time.Hour + 30*time.Minute},   // 等到次日 01:00
-		{wn, at(22, 0, 0), time.Hour},                      // 跨天窗口开始前 1 小时
-		{wn, at(0, 30, 0), 0},                              // 跨天窗口内
-		{wn, at(12, 0, 0), 11 * time.Hour},                 // 等到 23:00
-		{wn, at(23, 30, 0), 23*time.Hour + 30*time.Minute}, // 跨天窗口内但已过开始，等明天 23:00
-	}
-	for _, c := range cases {
-		if got := c.w.NextStart(c.t); got != c.want {
-			t.Errorf("Window(%s).NextStart(%v) = %v, want %v", c.w, c.t, got, c.want)
-		}
-	}
-}
-
 func TestLoadConfigDefaults(t *testing.T) {
 	// 清空相关环境变量
 	for _, k := range []string{"CONCURRENCY", "DAILY_LIMIT_GB", "DURATION", "RATE_LIMIT",
-		"SCHEDULE", "URLS_FILE", "MAX_FAILURES", "LOG_INTERVAL", "COOLDOWN"} {
+		"RANDOM_START_MAX", "URLS_FILE", "MAX_FAILURES", "LOG_INTERVAL", "COOLDOWN"} {
 		os.Unsetenv(k)
 	}
 	cfg, err := loadConfig()
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
-	// 默认：并发 1、每日配额 100GB、总限速 10MB/s、随机启动 180 分钟
+	// 默认：并发 1、每日配额 100GB、总限速 10MB/s、当天任意时间随机开始
 	if cfg.Concurrency != 1 || cfg.DailyLimit != 100 || cfg.Duration != 0 ||
-		cfg.RateLimit != 10 || cfg.RandomStartMax != 180 || cfg.Schedule != nil || cfg.MaxFailures != 5 {
+		cfg.RateLimit != 10 || cfg.RandomStartMax != 1440 || cfg.MaxFailures != 5 {
 		t.Errorf("默认配置不符: %+v", cfg)
 	}
 }
@@ -113,13 +28,13 @@ func TestLoadConfigEnv(t *testing.T) {
 	t.Setenv("DAILY_LIMIT_GB", "100")
 	t.Setenv("DURATION", "2h")
 	t.Setenv("RATE_LIMIT", "50")
-	t.Setenv("SCHEDULE", "23:00-02:00")
+	t.Setenv("RANDOM_START_MAX", "720")
 	cfg, err := loadConfig()
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
 	if cfg.Concurrency != 8 || cfg.DailyLimit != 100 || cfg.Duration != 2*time.Hour ||
-		cfg.RateLimit != 50 || cfg.Schedule == nil || cfg.Schedule.Start != 23*3600 {
+		cfg.RateLimit != 50 || cfg.RandomStartMax != 720 {
 		t.Errorf("环境变量配置不符: %+v", cfg)
 	}
 }
@@ -139,9 +54,36 @@ func TestLoadConfigInvalid(t *testing.T) {
 		t.Error("DURATION=abc 应当报错")
 	}
 	t.Setenv("DURATION", "")
-	t.Setenv("SCHEDULE", "25:00-02:00")
+	t.Setenv("RANDOM_START_MAX", "-5")
 	if _, err := loadConfig(); err == nil {
-		t.Error("非法 SCHEDULE 应当报错")
+		t.Error("RANDOM_START_MAX=-5 应当报错")
+	}
+}
+
+func TestRandomStartMinutes(t *testing.T) {
+	// 范围：0 <= mins < maxMinutes（默认 1440 = 当天任意时间）
+	for i := 0; i < 500; i++ {
+		m := randomStartMinutes(1440)
+		if m < 0 || m >= 1440 {
+			t.Fatalf("随机分钟越界: %d", m)
+		}
+	}
+	if randomStartMinutes(0) != 0 {
+		t.Error("max=0 时应为 0 点开始")
+	}
+	if randomStartMinutes(-1) != 0 {
+		t.Error("负数应按 0 处理")
+	}
+	// 超过 24 小时应截断为全天
+	if m := randomStartMinutes(5000); m < 0 || m >= 1440 {
+		t.Fatalf("超过 24 小时未截断: %d", m)
+	}
+	// 时刻格式化
+	if s := startTimeString(5*60 + 30); s != "05:30" {
+		t.Errorf("startTimeString(330) = %q, want 05:30", s)
+	}
+	if s := startTimeString(0); s != "00:00" {
+		t.Errorf("startTimeString(0) = %q, want 00:00", s)
 	}
 }
 
@@ -204,21 +146,5 @@ func TestLoadURLs(t *testing.T) {
 	os.WriteFile(empty, []byte("# only comment\n"), 0o644)
 	if _, err := loadURLs(empty); err == nil {
 		t.Error("空文件应当报错")
-	}
-}
-
-func TestRandomStartDelay(t *testing.T) {
-	// 延迟范围：0 <= d < maxMinutes
-	for i := 0; i < 500; i++ {
-		d := randomStartDelay(180)
-		if d < 0 || d >= 180*time.Minute {
-			t.Fatalf("延迟越界: %v", d)
-		}
-	}
-	if randomStartDelay(0) != 0 {
-		t.Error("max=0 时应无延迟")
-	}
-	if randomStartDelay(-1) != 0 {
-		t.Error("负数应按 0 处理")
 	}
 }

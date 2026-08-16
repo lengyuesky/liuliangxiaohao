@@ -17,8 +17,7 @@ type stopReason int
 
 const (
 	stopQuit       stopReason = iota // 收到信号或 DURATION 耗尽：整个程序退出
-	stopWindow                       // 调度窗口结束：等待下一窗口
-	stopDailyLimit                   // 今日配额已用完：等待次日 0 点恢复
+	stopDailyLimit                   // 今日配额已用完：等待次日 0 点后随机时刻恢复
 )
 
 func main() {
@@ -34,8 +33,8 @@ func main() {
 		log.Fatalf("加载 URL 列表失败: %v", err)
 	}
 
-	log.Printf("宽带下行流量消耗器启动（长期运行）| 并发=%d 源数量=%d 总限速=%dMB/s 每日配额=%dGB 随机启动=%d分钟 时长=%s 调度=%s",
-		cfg.Concurrency, len(urls), cfg.RateLimit, cfg.DailyLimit, cfg.RandomStartMax, cfg.Duration, scheduleStr(cfg))
+	log.Printf("宽带下行流量消耗器启动（长期运行）| 并发=%d 源数量=%d 总限速=%dMB/s 每日配额=%dGB 随机开始=0点后%d分钟内 时长=%s",
+		cfg.Concurrency, len(urls), cfg.RateLimit, cfg.DailyLimit, cfg.RandomStartMax, cfg.Duration)
 	for i, u := range urls {
 		log.Printf("  源[%d] %s", i+1, u)
 	}
@@ -49,22 +48,25 @@ func main() {
 
 	wallStart := time.Now() // 墙钟起点：DURATION 按此计算（含等待，保证可退出）
 
-	// 主循环（配额驱动）：
-	// 1. 重启/启动后立即下载当日剩余配额（不等待随机延迟）
-	// 2. 当日配额用完 -> 等到次日 0 点 -> 随机启动延迟 -> 继续下载
-	// 3. 配置了 SCHEDULE 时，窗口外等待窗口开始
+	// 主循环（配额驱动，无窗口）：
+	// 1. 启动/容器重启后立即下载当日剩余配额（不等待随机时刻）
+	// 2. 当日配额用完 -> 等到次日 0 点 -> 等待当天随机开始时刻 -> 继续下载
 	for {
-		// 1) 今日配额已用完：等到次日 0 点，再等待随机启动延迟
+		// 1) 今日配额已用完：等到次日 0 点，再等待当天随机开始时刻
 		if cfg.DailyLimit > 0 && stats.DayBytes() >= cfg.DailyLimit*(1<<30) {
 			log.Printf("今日配额 %dGB 已用完，%s 后自动恢复", cfg.DailyLimit, nextDay(time.Now()).Round(time.Second))
 			if !waitUntil(ctx, time.Now().Add(nextDay(time.Now())), wallStart, cfg) {
 				printSummary(cfg, stats, pool)
 				return
 			}
-			// 新的一天：等待随机启动延迟（避免每天整点开始过于规律）
-			if d := randomStartDelay(cfg.RandomStartMax); d > 0 {
-				log.Printf("新的一天，随机启动延迟 %s 后开始下载", d.Round(time.Second))
-				if !waitUntil(ctx, time.Now().Add(d), wallStart, cfg) {
+			// 新的一天：等待当天随机开始时刻（本地 0 点起 0~N 分钟随机）
+			mins := randomStartMinutes(cfg.RandomStartMax)
+			if mins > 0 {
+				now := time.Now()
+				midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+				target := midnight.Add(time.Duration(mins) * time.Minute)
+				log.Printf("今日随机开始时刻 %s，%s 后开始下载", startTimeString(mins), time.Until(target).Round(time.Second))
+				if !waitUntil(ctx, target, wallStart, cfg) {
 					printSummary(cfg, stats, pool)
 					return
 				}
@@ -72,29 +74,15 @@ func main() {
 			continue
 		}
 
-		// 2) 等待固定窗口开始（配置了 SCHEDULE 时）
-		if cfg.Schedule != nil {
-			if wait := cfg.Schedule.NextStart(time.Now()); wait > 0 {
-				log.Printf("当前在窗口外（窗口 %s），%s 后开始消耗流量", cfg.Schedule, wait.Round(time.Second))
-				if !waitUntil(ctx, time.Now().Add(wait), wallStart, cfg) {
-					log.Printf("收到退出信号或时长耗尽，程序结束")
-					return
-				}
-			}
-		}
-
-		// 3) 运行一个会话
+		// 2) 运行一个会话
 		reason := runSession(ctx, cfg, stats, pool, dl, wallStart)
 		switch reason {
 		case stopQuit:
 			printSummary(cfg, stats, pool)
 			return
 
-		case stopWindow:
-			log.Printf("调度窗口结束，等待下一窗口")
-
 		case stopDailyLimit:
-			// 回到循环顶部：等待次日 0 点 + 随机启动延迟
+			// 回到循环顶部：等待次日 0 点 + 当天随机开始时刻
 		}
 	}
 }
@@ -129,7 +117,7 @@ func nextDay(t time.Time) time.Duration {
 	return midnight.Sub(t)
 }
 
-// runSession 运行一轮下载会话，直到窗口结束（仅配置 SCHEDULE 时）/每日配额用完/时长耗尽/收到信号。
+// runSession 运行一轮下载会话，直到每日配额用完/时长耗尽/收到信号。
 func runSession(ctx context.Context, cfg *Config, stats *Stats, pool *SourcePool, dl *Downloader, wallStart time.Time) stopReason {
 	sessionStart := time.Now()
 
@@ -174,17 +162,11 @@ func runSession(ctx context.Context, cfg *Config, stats *Stats, pool *SourcePool
 				finish()
 				return stopDailyLimit
 			}
-			// 时长耗尽（墙钟，含调度等待；调试用，长期运行不设置）
+			// 时长耗尽（墙钟，含等待；调试用，长期运行不设置）
 			if cfg.Duration > 0 && time.Since(wallStart) >= cfg.Duration {
 				log.Printf("已达运行时长 %s，停止下载", cfg.Duration)
 				finish()
 				return stopQuit
-			}
-			// 调度窗口结束（仅配置 SCHEDULE 时）
-			if cfg.Schedule != nil && !cfg.Schedule.Contains(time.Now()) {
-				log.Printf("调度窗口结束，暂停下载")
-				finish()
-				return stopWindow
 			}
 		}
 	}
@@ -234,12 +216,4 @@ func printSummary(cfg *Config, stats *Stats, pool *SourcePool) {
 		log.Printf("  源[%d] 成功=%d 失败=%d 状态=%s%s", i+1, st.OK, st.Fail, state, extra)
 	}
 	log.Printf("==== 结束 ====")
-}
-
-// scheduleStr 调度模式的显示字符串。
-func scheduleStr(cfg *Config) string {
-	if cfg.Schedule == nil {
-		return "无窗口（配额驱动）"
-	}
-	return cfg.Schedule.String()
 }
