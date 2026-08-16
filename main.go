@@ -55,7 +55,7 @@ func main() {
 		// 1) 今日配额已用完：等到次日 0 点，再等待当天随机开始时刻
 		if cfg.DailyLimit > 0 && stats.DayBytes() >= cfg.DailyLimit*(1<<30) {
 			log.Printf("今日配额 %dGB 已用完，%s 后自动恢复", cfg.DailyLimit, nextDay(time.Now()).Round(time.Second))
-			if !waitUntil(ctx, time.Now().Add(nextDay(time.Now())), wallStart, cfg) {
+			if !waitUntil(ctx, time.Now().Add(nextDay(time.Now())), wallStart, cfg, stats) {
 				printSummary(cfg, stats, pool)
 				return
 			}
@@ -66,7 +66,7 @@ func main() {
 				midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 				target := midnight.Add(time.Duration(mins) * time.Minute)
 				log.Printf("今日随机开始时刻 %s，%s 后开始下载", startTimeString(mins), time.Until(target).Round(time.Second))
-				if !waitUntil(ctx, target, wallStart, cfg) {
+				if !waitUntil(ctx, target, wallStart, cfg, stats) {
 					printSummary(cfg, stats, pool)
 					return
 				}
@@ -87,9 +87,14 @@ func main() {
 	}
 }
 
-// waitUntil 阻塞等待到 target 时刻，期间响应退出信号与 DURATION（墙钟）。
+// idleLogInterval 空闲等待期间的心跳日志间隔（1 小时一次，避免刷屏）。
+const idleLogInterval = time.Hour
+
+// waitUntil 阻塞等待到 target 时刻，期间响应退出信号与 DURATION（墙钟），
+// 并每 idleLogInterval 输出一次空闲心跳日志。
 // 返回 false 表示应退出程序。
-func waitUntil(ctx context.Context, target, wallStart time.Time, cfg *Config) bool {
+func waitUntil(ctx context.Context, target, wallStart time.Time, cfg *Config, stats *Stats) bool {
+	lastLog := time.Now()
 	for {
 		remaining := time.Until(target)
 		if remaining <= 0 {
@@ -99,6 +104,16 @@ func waitUntil(ctx context.Context, target, wallStart time.Time, cfg *Config) bo
 			if wallLeft := cfg.Duration - time.Since(wallStart); wallLeft < remaining {
 				remaining = wallLeft // 提前醒来检查时长
 			}
+		}
+		// 空闲心跳：每 1 小时输出一次当前状态
+		if time.Since(lastLog) >= idleLogInterval {
+			lastLog = time.Now()
+			quotaStr := "不限"
+			if cfg.DailyLimit > 0 {
+				quotaStr = strconv.FormatInt(cfg.DailyLimit, 10)
+			}
+			log.Printf("[空闲] 今日 %.2f/%s GB | 预计 %s 后恢复下载",
+				float64(stats.DayBytes())/(1<<30), quotaStr, time.Until(target).Round(time.Second))
 		}
 		select {
 		case <-ctx.Done():
