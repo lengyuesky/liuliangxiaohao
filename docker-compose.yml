@@ -9,10 +9,10 @@ services:
     restart: unless-stopped
     environment:
       - TZ=Asia/Shanghai
-      # 全部可选，有默认值；按需取消注释
+      # 全部可选，有默认值（每日配额 100GB、总限速 10MB/s）；按需取消注释
       # - CONCURRENCY=8          # 并发下载数（千兆可调大）
       # - DAILY_LIMIT_GB=200     # 每日配额，达额暂停、次日 0 点自动恢复；0=不限
-      # - RATE_LIMIT=50          # 全局总限速 MB/s（所有连接共享）；0=不限
+      # - RATE_LIMIT=50          # 全局总限速 MB/s；0=不限
       # - SCHEDULE=23:00-07:00   # 每日窗口，支持跨天；留空=一直运行
       # - DURATION=2h            # 进程最长存活（墙钟，含等待）；0=长期运行
       # - URLS_FILE=/app/urls.txt # 自定义源列表

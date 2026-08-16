@@ -35,11 +35,11 @@ git clone https://github.com/lengyuesky/liuliangxiaohao.git && cd liuliangxiaoha
 docker compose up -d --build   # 本地构建镜像后启动
 ```
 
-日志示例：
+日志示例（默认每日配额 100GB）：
 
 ```
-[统计] 今日 12.34/50 GB | 本次运行 10s | 当前速度 137.1 MB/s | 活跃连接 4/4
-今日配额 50GB 已用完，8h30m 后自动恢复
+[统计] 今日 12.34/100 GB | 本次运行 10s | 当前速度 9.8 MB/s | 活跃连接 4/4
+今日配额 100GB 已用完，8h30m 后自动恢复
 ```
 
 ## Compose 部署说明
@@ -56,8 +56,8 @@ services:
     environment:
       - TZ=Asia/Shanghai
       # - CONCURRENCY=8          # 并发下载数（千兆可调大）
-      # - DAILY_LIMIT_GB=200     # 每日配额，达额暂停、次日 0 点自动恢复；0=不限
-      # - RATE_LIMIT=50          # 全局总限速 MB/s（所有连接共享）；0=不限
+      # - DAILY_LIMIT_GB=200     # 每日配额（默认 100），达额暂停、次日 0 点自动恢复；0=不限
+      # - RATE_LIMIT=50          # 全局总限速 MB/s（默认 10）；0=不限
       # - SCHEDULE=23:00-07:00   # 每日窗口，支持跨天；留空=一直运行
       # - DURATION=2h            # 进程最长存活（墙钟，含等待）；0=长期运行
       # - URLS_FILE=/app/urls.txt # 自定义源列表
@@ -91,8 +91,8 @@ docker compose down         # 停止并移除容器
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `CONCURRENCY` | `4` | 并发下载连接数，千兆可调大到 8-16 |
-| `DAILY_LIMIT_GB` | `0` | **每日配额**（GB，本地自然日 0 点重置），达额暂停、次日自动恢复；`0`=不限 |
-| `RATE_LIMIT` | `0` | **全局总限速**（MB/s，所有连接共享）；`0`=不限 |
+| `DAILY_LIMIT_GB` | `100` | **每日配额**（GB，本地自然日 0 点重置），达额暂停、次日自动恢复；`0`=不限 |
+| `RATE_LIMIT` | `10` | **全局总限速**（MB/s，所有连接共享）；`0`=不限 |
 | `SCHEDULE` | 空 | 每日运行窗口 `HH:MM-HH:MM`，支持跨天（如 `23:00-02:00`）；空=一直运行 |
 | `DURATION` | `0` | 进程最长存活（墙钟，含调度等待，便于调试）；`0`=长期运行 |
 | `URLS_FILE` | 空 | 自定义源列表文件路径，覆盖内置源 |

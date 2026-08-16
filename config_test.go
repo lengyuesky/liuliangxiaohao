@@ -101,8 +101,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
-	if cfg.Concurrency != 4 || cfg.DailyLimit != 0 || cfg.Duration != 0 ||
-		cfg.RateLimit != 0 || cfg.Schedule != nil || cfg.MaxFailures != 5 {
+	// 默认：每日配额 100GB、全局总限速 10MB/s
+	if cfg.Concurrency != 4 || cfg.DailyLimit != 100 || cfg.Duration != 0 ||
+		cfg.RateLimit != 10 || cfg.Schedule != nil || cfg.MaxFailures != 5 {
 		t.Errorf("默认配置不符: %+v", cfg)
 	}
 }

@@ -71,9 +71,9 @@ func (w *Window) String() string {
 func loadConfig() (*Config, error) {
 	cfg := &Config{
 		Concurrency: 4,
-		DailyLimit:  0,
+		DailyLimit:  100, // 默认每日配额 100GB
 		Duration:    0,
-		RateLimit:   0,
+		RateLimit:   10, // 默认全局总限速 10MB/s
 		URLsFile:    "",
 		MaxFailures: 5,
 		CoolDown:    60 * time.Second,
@@ -84,7 +84,7 @@ func loadConfig() (*Config, error) {
 	if cfg.Concurrency, err = envInt("CONCURRENCY", cfg.Concurrency); err != nil {
 		return nil, err
 	}
-	limitGB, err := envInt("DAILY_LIMIT_GB", 0)
+	limitGB, err := envInt("DAILY_LIMIT_GB", int(cfg.DailyLimit))
 	if err != nil {
 		return nil, err
 	}
