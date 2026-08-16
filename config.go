@@ -10,15 +10,16 @@ import (
 
 // Config 程序全部配置，来自环境变量（均有默认值）。
 type Config struct {
-	Concurrency int           // 并发下载 goroutine 数
-	DailyLimit  int64         // 每日流量配额（GB，按本地自然日 0 点重置），0 表示不限
-	Duration    time.Duration // 总运行时长（调试用），0 表示长期运行
-	RateLimit   int           // 全局总限速（MB/s，所有连接共享），0 表示不限
-	Schedule    *Window       // 每日运行窗口，nil 表示一直运行
-	URLsFile    string        // 自定义 URL 列表文件路径，空表示使用内置列表
-	MaxFailures int           // 单源连续失败达到该次数后冷却
-	CoolDown    time.Duration // 源冷却时长
-	LogInterval time.Duration // 统计日志输出间隔
+	Concurrency    int           // 并发下载 goroutine 数
+	DailyLimit     int64         // 每日流量配额（GB，按本地自然日 0 点重置），0 表示不限
+	Duration       time.Duration // 总运行时长（调试用），0 表示长期运行
+	RateLimit      int           // 全局总限速（MB/s，所有连接共享），0 表示不限
+	Schedule       *Window       // 每日固定窗口（可选），nil 表示无窗口（配额驱动）
+	RandomStartMax int           // 每日随机启动延迟上限（分钟），配额重置后随机等待 0~N 分钟再开始；0 表示不延迟
+	URLsFile       string        // 自定义 URL 列表文件路径，空表示使用内置列表
+	MaxFailures    int           // 单源连续失败达到该次数后冷却
+	CoolDown       time.Duration // 源冷却时长
+	LogInterval    time.Duration // 统计日志输出间隔
 }
 
 // Window 每日运行窗口（本地时区），支持跨天，如 23:00-02:00。
@@ -70,14 +71,15 @@ func (w *Window) String() string {
 // loadConfig 从环境变量加载配置，非法值直接报错退出。
 func loadConfig() (*Config, error) {
 	cfg := &Config{
-		Concurrency: 1,   // 默认并发 1（配合 10MB/s 限速足够）
-		DailyLimit:  100, // 默认每日配额 100GB
-		Duration:    0,
-		RateLimit:   10, // 默认全局总限速 10MB/s
-		URLsFile:    "",
-		MaxFailures: 5,
-		CoolDown:    60 * time.Second,
-		LogInterval: 10 * time.Second,
+		Concurrency:    1,   // 默认并发 1（配合 10MB/s 限速足够）
+		DailyLimit:     100, // 默认每日配额 100GB
+		Duration:       0,
+		RateLimit:      10,  // 默认全局总限速 10MB/s
+		RandomStartMax: 180, // 默认每日随机启动延迟 0-3 小时
+		URLsFile:       "",
+		MaxFailures:    5,
+		CoolDown:       60 * time.Second,
+		LogInterval:    10 * time.Second,
 	}
 
 	var err error
@@ -90,6 +92,9 @@ func loadConfig() (*Config, error) {
 	}
 	cfg.DailyLimit = int64(limitGB)
 	if cfg.RateLimit, err = envInt("RATE_LIMIT", cfg.RateLimit); err != nil {
+		return nil, err
+	}
+	if cfg.RandomStartMax, err = envInt("RANDOM_START_MAX", cfg.RandomStartMax); err != nil {
 		return nil, err
 	}
 	if cfg.MaxFailures, err = envInt("MAX_FAILURES", cfg.MaxFailures); err != nil {
@@ -126,8 +131,8 @@ func loadConfig() (*Config, error) {
 	if cfg.Concurrency < 1 || cfg.Concurrency > 256 {
 		return nil, fmt.Errorf("CONCURRENCY 必须在 1-256 之间，当前 %d", cfg.Concurrency)
 	}
-	if cfg.DailyLimit < 0 || cfg.RateLimit < 0 || cfg.MaxFailures < 1 {
-		return nil, fmt.Errorf("DAILY_LIMIT_GB / RATE_LIMIT 不能为负，MAX_FAILURES 必须 >= 1")
+	if cfg.DailyLimit < 0 || cfg.RateLimit < 0 || cfg.RandomStartMax < 0 || cfg.MaxFailures < 1 {
+		return nil, fmt.Errorf("DAILY_LIMIT_GB / RATE_LIMIT / RANDOM_START_MAX 不能为负，MAX_FAILURES 必须 >= 1")
 	}
 	return cfg, nil
 }

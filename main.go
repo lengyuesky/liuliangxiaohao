@@ -34,8 +34,8 @@ func main() {
 		log.Fatalf("加载 URL 列表失败: %v", err)
 	}
 
-	log.Printf("宽带下行流量消耗器启动（长期运行）| 并发=%d 源数量=%d 总限速=%dMB/s 每日配额=%dGB 时长=%s 调度=%s",
-		cfg.Concurrency, len(urls), cfg.RateLimit, cfg.DailyLimit, cfg.Duration, scheduleStr(cfg))
+	log.Printf("宽带下行流量消耗器启动（长期运行）| 并发=%d 源数量=%d 总限速=%dMB/s 每日配额=%dGB 随机启动=%d分钟 时长=%s 调度=%s",
+		cfg.Concurrency, len(urls), cfg.RateLimit, cfg.DailyLimit, cfg.RandomStartMax, cfg.Duration, scheduleStr(cfg))
 	for i, u := range urls {
 		log.Printf("  源[%d] %s", i+1, u)
 	}
@@ -49,32 +49,42 @@ func main() {
 
 	wallStart := time.Now() // 墙钟起点：DURATION 按此计算（含等待，保证可退出）
 
-	// 生效窗口：SCHEDULE 指定固定窗口；未配置则使用每日随机窗口
-	var rnd *RandomWindow
-	if cfg.Schedule == nil {
-		rnd = &RandomWindow{}
-	}
-	effWin := func(now time.Time) *Window {
-		if rnd != nil {
-			return rnd.Get(now)
-		}
-		return cfg.Schedule
-	}
-
-	// 主循环：等待窗口 -> 运行会话 -> 按原因等待恢复或退出
+	// 主循环（配额驱动）：
+	// 1. 重启/启动后立即下载当日剩余配额（不等待随机延迟）
+	// 2. 当日配额用完 -> 等到次日 0 点 -> 随机启动延迟 -> 继续下载
+	// 3. 配置了 SCHEDULE 时，窗口外等待窗口开始
 	for {
-		// 1) 等待调度窗口开始
-		win := effWin(time.Now())
-		if wait := win.NextStart(time.Now()); wait > 0 {
-			log.Printf("当前在窗口外（窗口 %s），%s 后开始消耗流量", win, wait.Round(time.Second))
-			if !waitUntil(ctx, time.Now().Add(wait), wallStart, cfg) {
-				log.Printf("收到退出信号或时长耗尽，程序结束")
+		// 1) 今日配额已用完：等到次日 0 点，再等待随机启动延迟
+		if cfg.DailyLimit > 0 && stats.DayBytes() >= cfg.DailyLimit*(1<<30) {
+			log.Printf("今日配额 %dGB 已用完，%s 后自动恢复", cfg.DailyLimit, nextDay(time.Now()).Round(time.Second))
+			if !waitUntil(ctx, time.Now().Add(nextDay(time.Now())), wallStart, cfg) {
+				printSummary(cfg, stats, pool)
 				return
+			}
+			// 新的一天：等待随机启动延迟（避免每天整点开始过于规律）
+			if d := randomStartDelay(cfg.RandomStartMax); d > 0 {
+				log.Printf("新的一天，随机启动延迟 %s 后开始下载", d.Round(time.Second))
+				if !waitUntil(ctx, time.Now().Add(d), wallStart, cfg) {
+					printSummary(cfg, stats, pool)
+					return
+				}
+			}
+			continue
+		}
+
+		// 2) 等待固定窗口开始（配置了 SCHEDULE 时）
+		if cfg.Schedule != nil {
+			if wait := cfg.Schedule.NextStart(time.Now()); wait > 0 {
+				log.Printf("当前在窗口外（窗口 %s），%s 后开始消耗流量", cfg.Schedule, wait.Round(time.Second))
+				if !waitUntil(ctx, time.Now().Add(wait), wallStart, cfg) {
+					log.Printf("收到退出信号或时长耗尽，程序结束")
+					return
+				}
 			}
 		}
 
-		// 2) 运行一个会话
-		reason := runSession(ctx, cfg, stats, pool, dl, wallStart, effWin)
+		// 3) 运行一个会话
+		reason := runSession(ctx, cfg, stats, pool, dl, wallStart)
 		switch reason {
 		case stopQuit:
 			printSummary(cfg, stats, pool)
@@ -84,13 +94,7 @@ func main() {
 			log.Printf("调度窗口结束，等待下一窗口")
 
 		case stopDailyLimit:
-			// 等到次日 0 点后自动恢复（进程保持运行）
-			target := time.Now().Add(nextDay(time.Now()))
-			log.Printf("今日配额 %dGB 已用完，%s 后自动恢复", cfg.DailyLimit, nextDay(time.Now()).Round(time.Second))
-			if !waitUntil(ctx, target, wallStart, cfg) {
-				printSummary(cfg, stats, pool)
-				return
-			}
+			// 回到循环顶部：等待次日 0 点 + 随机启动延迟
 		}
 	}
 }
@@ -125,8 +129,8 @@ func nextDay(t time.Time) time.Duration {
 	return midnight.Sub(t)
 }
 
-// runSession 运行一轮下载会话，直到窗口结束/每日配额用完/时长耗尽/收到信号。
-func runSession(ctx context.Context, cfg *Config, stats *Stats, pool *SourcePool, dl *Downloader, wallStart time.Time, effWin func(time.Time) *Window) stopReason {
+// runSession 运行一轮下载会话，直到窗口结束（仅配置 SCHEDULE 时）/每日配额用完/时长耗尽/收到信号。
+func runSession(ctx context.Context, cfg *Config, stats *Stats, pool *SourcePool, dl *Downloader, wallStart time.Time) stopReason {
 	sessionStart := time.Now()
 
 	// 启动统计日志
@@ -176,8 +180,8 @@ func runSession(ctx context.Context, cfg *Config, stats *Stats, pool *SourcePool
 				finish()
 				return stopQuit
 			}
-			// 调度窗口结束（固定窗口或每日随机窗口）
-			if !effWin(time.Now()).Contains(time.Now()) {
+			// 调度窗口结束（仅配置 SCHEDULE 时）
+			if cfg.Schedule != nil && !cfg.Schedule.Contains(time.Now()) {
 				log.Printf("调度窗口结束，暂停下载")
 				finish()
 				return stopWindow
@@ -235,7 +239,7 @@ func printSummary(cfg *Config, stats *Stats, pool *SourcePool) {
 // scheduleStr 调度模式的显示字符串。
 func scheduleStr(cfg *Config) string {
 	if cfg.Schedule == nil {
-		return "每日随机窗口"
+		return "无窗口（配额驱动）"
 	}
 	return cfg.Schedule.String()
 }

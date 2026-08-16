@@ -101,9 +101,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
-	// 默认：并发 1、每日配额 100GB、总限速 10MB/s
+	// 默认：并发 1、每日配额 100GB、总限速 10MB/s、随机启动 180 分钟
 	if cfg.Concurrency != 1 || cfg.DailyLimit != 100 || cfg.Duration != 0 ||
-		cfg.RateLimit != 10 || cfg.Schedule != nil || cfg.MaxFailures != 5 {
+		cfg.RateLimit != 10 || cfg.RandomStartMax != 180 || cfg.Schedule != nil || cfg.MaxFailures != 5 {
 		t.Errorf("默认配置不符: %+v", cfg)
 	}
 }
@@ -207,38 +207,18 @@ func TestLoadURLs(t *testing.T) {
 	}
 }
 
-func TestRandomWindowValid(t *testing.T) {
-	// 多次生成，验证窗口始终合法：Start < End、不跨天、时长 4-10 小时
+func TestRandomStartDelay(t *testing.T) {
+	// 延迟范围：0 <= d < maxMinutes
 	for i := 0; i < 500; i++ {
-		w := randomWindow()
-		if w.Start >= w.End {
-			t.Fatalf("窗口非法: %+v", w)
-		}
-		if w.End > 24*3600 {
-			t.Fatalf("窗口跨天: %+v", w)
-		}
-		hours := (w.End - w.Start) / 3600
-		if hours < randomWinMinHours || hours > randomWinMaxHours {
-			t.Fatalf("时长非法: %+v (%d 小时)", w, hours)
-		}
-		if w.Start%3600 != 0 {
-			t.Fatalf("开始时间应为整点: %+v", w)
+		d := randomStartDelay(180)
+		if d < 0 || d >= 180*time.Minute {
+			t.Fatalf("延迟越界: %v", d)
 		}
 	}
-}
-
-func TestRandomWindowDailyChange(t *testing.T) {
-	r := &RandomWindow{}
-	d1 := time.Date(2026, 8, 16, 10, 0, 0, 0, time.Local)
-	d2 := time.Date(2026, 8, 17, 10, 0, 0, 0, time.Local)
-
-	w1a := r.Get(d1)
-	w1b := r.Get(d1)
-	if w1a != w1b {
-		t.Error("同一天应返回同一窗口实例")
+	if randomStartDelay(0) != 0 {
+		t.Error("max=0 时应无延迟")
 	}
-	w2 := r.Get(d2)
-	if w2 == w1a {
-		t.Error("跨天应重新生成窗口")
+	if randomStartDelay(-1) != 0 {
+		t.Error("负数应按 0 处理")
 	}
 }
