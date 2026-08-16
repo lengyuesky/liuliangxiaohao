@@ -70,7 +70,7 @@ func (w *Window) String() string {
 // loadConfig 从环境变量加载配置，非法值直接报错退出。
 func loadConfig() (*Config, error) {
 	cfg := &Config{
-		Concurrency: 4,
+		Concurrency: 1,   // 默认并发 1（配合 10MB/s 限速足够）
 		DailyLimit:  100, // 默认每日配额 100GB
 		Duration:    0,
 		RateLimit:   10, // 默认全局总限速 10MB/s

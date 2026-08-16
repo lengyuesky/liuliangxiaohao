@@ -11,16 +11,38 @@ import (
 )
 
 // defaultURLs 内置下载源列表，均为中国大陆网络实测可达的 CDN/镜像站大文件。
-// 说明：版本类链接（ISO/APK）官方更新后可能失效，可通过 URLS_FILE 自定义替换。
+// 说明：版本类链接（ISO）官方更新后可能失效，可通过 URLS_FILE 自定义替换；
+// 安装包类链接（微信/QQ音乐等）为动态版本，URL 长期稳定。
 var defaultURLs = []string{
-	// 腾讯 CDN，游戏安装包约 2GB，速度快、多线路自适应
+	// ---- 商业 CDN 安装包（速度快、URL 稳定）----
+	// 腾讯 CDN，游戏安装包约 2GB，多线路自适应
 	"https://dlied4.myapp.com/myapp/1104466820/cos.release-40109/10040714_com.tencent.tmgp.sgame_a2480356_8.2.1.9_F0BvnI.apk",
 	// 阿里 CDN，学习强国 APK 约 280MB
 	"https://wirelesscdn-download.xuexi.cn/publish/xuexi_android/latest/xuexi_android_10002068.apk",
+	// 腾讯 CDN，微信 PC 安装包（动态版本，URL 长期稳定）
+	"https://dldir1.qq.com/weixin/Windows/WeChatSetup.exe",
+	// 腾讯 CDN 备用线路（微信）
+	"https://dldir1v6.qq.com/weixin/Windows/WeChatSetup.exe",
+	// 腾讯 CDN，QQ 音乐安装包（动态版本）
+	"https://dldir1.qq.com/music/clntupate/QQMusic_Setup.exe",
+
+	// ---- 高校/开源镜像站（大 ISO，多冗余）----
 	// 清华 TUNA 镜像，Ubuntu 24.04 桌面版 ISO 约 6GB
 	"https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/24.04/ubuntu-24.04.4-desktop-amd64.iso",
 	// 华为云镜像，Ubuntu 24.04 桌面版 ISO 约 6GB
 	"https://mirrors.huaweicloud.com/ubuntu-releases/24.04/ubuntu-24.04.4-desktop-amd64.iso",
+	// 中科大 USTC 镜像，Ubuntu 24.04 桌面版 ISO
+	"https://mirrors.ustc.edu.cn/ubuntu-releases/24.04/ubuntu-24.04.4-desktop-amd64.iso",
+	// 网易镜像，Ubuntu 24.04 桌面版 ISO
+	"https://mirrors.163.com/ubuntu-releases/24.04/ubuntu-24.04.4-desktop-amd64.iso",
+	// 清华 TUNA 镜像，Debian 13 安装 DVD ISO 约 4GB
+	"https://mirrors.tuna.tsinghua.edu.cn/debian-cd/current/amd64/iso-dvd/debian-13.6.0-amd64-DVD-1.iso",
+	// 华为云镜像，Debian 13 安装 DVD ISO
+	"https://mirrors.huaweicloud.com/debian-cd/current/amd64/iso-dvd/debian-13.6.0-amd64-DVD-1.iso",
+	// 华为云镜像，Rocky Linux 9.5 DVD ISO 约 10GB
+	"https://mirrors.huaweicloud.com/rocky/9.5/isos/x86_64/Rocky-9.5-x86_64-dvd.iso",
+
+	// ---- 测速文件 ----
 	// 浙江大学测速文件 1000MB（教育网）
 	"http://speedtest.zju.edu.cn/1000M",
 	// Cloudflare 官方测速 1GB（部分家庭网络可达，作为备用源）
