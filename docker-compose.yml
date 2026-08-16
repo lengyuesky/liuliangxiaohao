@@ -1,12 +1,15 @@
-# 无配置启动：所有参数都有默认值，按需取消注释调整
+# 宽带下行流量消耗器 · Compose 部署
+# 默认直接拉取 GitHub Actions 构建的镜像（amd64/arm64），无需本地构建
+# 如需从源码本地构建：取消下方 build 行注释即可（与 image 二选一）
 services:
   trafficburner:
-    build: .
-    image: liuliangxiaohao:latest
+    image: ghcr.io/lengyuesky/liuliangxiaohao:latest
+    # build: .
     container_name: trafficburner
     restart: unless-stopped
     environment:
       - TZ=Asia/Shanghai
+      # 全部可选，有默认值；按需取消注释
       # - CONCURRENCY=8          # 并发下载数（千兆可调大）
       # - DAILY_LIMIT_GB=200     # 每日配额，达额暂停、次日 0 点自动恢复；0=不限
       # - RATE_LIMIT=50          # 全局总限速 MB/s（所有连接共享）；0=不限

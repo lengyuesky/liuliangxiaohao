@@ -12,20 +12,27 @@
 - 🔁 **长期运行**：每日窗口、每日配额、全局总限速，达额自动暂停、次日 0 点自动恢复，进程永不退出（`restart: unless-stopped` 守护）
 - 🛡️ 连接空闲 60s 自动断开，优雅退出
 
-## 快速开始
+## 快速开始（Compose 部署）
+
+**方式一：直接部署（推荐，无需源码与构建）**
 
 ```bash
-# 本地构建启动（源码方式）
-git clone https://github.com/lengyuesky/liuliangxiaohao.git
-cd liuliangxiaohao
-docker compose up -d --build
+# 1. 获取 compose 文件（任选其一）
+git clone https://github.com/lengyuesky/liuliangxiaohao.git && cd liuliangxiaohao
+#   或仅下载：curl -O https://raw.githubusercontent.com/lengyuesky/liuliangxiaohao/main/docker-compose.yml
 
-# 或直接拉取 GitHub Actions 构建的镜像（amd64/arm64）
-docker run -d --name trafficburner --restart unless-stopped \
-  ghcr.io/lengyuesky/liuliangxiaohao:latest
+# 2. 启动（自动拉取 ghcr.io 镜像，amd64/arm64）
+docker compose up -d
 
-# 查看统计（每 10 秒输出今日用量与实时速度）
+# 3. 查看统计（每 10 秒输出今日用量与实时速度）
 docker logs -f trafficburner
+```
+
+**方式二：源码本地构建**
+
+```bash
+git clone https://github.com/lengyuesky/liuliangxiaohao.git && cd liuliangxiaohao
+docker compose up -d --build   # 本地构建镜像后启动
 ```
 
 日志示例：
@@ -34,6 +41,50 @@ docker logs -f trafficburner
 [统计] 今日 12.34/50 GB | 本次运行 10s | 当前速度 137.1 MB/s | 活跃连接 4/4
 今日配额 50GB 已用完，8h30m 后自动恢复
 ```
+
+## Compose 部署说明
+
+`docker-compose.yml` 默认**直接拉取 GitHub Actions 构建的镜像**（`ghcr.io/lengyuesky/liuliangxiaohao:latest`），无配置即可启动；所有环境变量均有默认值，按需取消注释：
+
+```yaml
+services:
+  trafficburner:
+    image: ghcr.io/lengyuesky/liuliangxiaohao:latest
+    # build: .              # 需要本地构建时取消注释（与 image 二选一）
+    container_name: trafficburner
+    restart: unless-stopped # 崩溃/重启后自动拉起，长期挂机
+    environment:
+      - TZ=Asia/Shanghai
+      # - CONCURRENCY=8          # 并发下载数（千兆可调大）
+      # - DAILY_LIMIT_GB=200     # 每日配额，达额暂停、次日 0 点自动恢复；0=不限
+      # - RATE_LIMIT=50          # 全局总限速 MB/s（所有连接共享）；0=不限
+      # - SCHEDULE=23:00-07:00   # 每日窗口，支持跨天；留空=一直运行
+      # - DURATION=2h            # 进程最长存活（墙钟，含等待）；0=长期运行
+      # - URLS_FILE=/app/urls.txt # 自定义源列表
+    # volumes:
+    #   - ./urls.txt:/app/urls.txt:ro   # 自定义下载源（可选）
+```
+
+常用配置组合（夜间 + 每日配额 + 总限速）：
+
+```yaml
+environment:
+  - CONCURRENCY=8
+  - DAILY_LIMIT_GB=200    # 每天最多 200GB
+  - RATE_LIMIT=50         # 总速度不超过 50MB/s，不占满带宽
+  - SCHEDULE=23:00-07:00  # 仅夜间运行
+```
+
+常用命令：
+
+```bash
+docker compose up -d        # 启动（后台）
+docker compose logs -f      # 查看统计日志
+docker compose restart      # 应用配置修改后重启
+docker compose down         # 停止并移除容器
+```
+
+> 修改 `docker-compose.yml` 后需 `docker compose up -d` 重新生效。
 
 ## 配置（全部可选，有默认值）
 
@@ -46,15 +97,7 @@ docker logs -f trafficburner
 | `DURATION` | `0` | 进程最长存活（墙钟，含调度等待，便于调试）；`0`=长期运行 |
 | `URLS_FILE` | 空 | 自定义源列表文件路径，覆盖内置源 |
 
-示例（`docker-compose.yml` 中取消注释即可）：
-
-```yaml
-environment:
-  - CONCURRENCY=8
-  - DAILY_LIMIT_GB=200    # 每天最多 200GB
-  - RATE_LIMIT=50         # 总速度不超过 50MB/s，不占满带宽
-  - SCHEDULE=23:00-07:00  # 仅夜间运行
-```
+配置组合示例见 [Compose 部署说明](#compose-部署说明)。
 
 ## 运行规则
 
@@ -70,14 +113,7 @@ environment:
 
 ## 自定义下载源
 
-复制 `urls.example.txt` 为 `urls.txt`（每行一个 URL，`#` 注释），挂载进容器：
-
-```yaml
-volumes:
-  - ./urls.txt:/app/urls.txt:ro
-environment:
-  - URLS_FILE=/app/urls.txt
-```
+复制 `urls.example.txt` 为 `urls.txt`（每行一个 URL，`#` 注释），在 `docker-compose.yml` 中取消对应注释挂载即可（见 [Compose 部署说明](#compose-部署说明)）。
 
 内置源为固定版本链接（ISO/APK），官方更新后可能失效；程序会自动切换其他源，或用上述方式替换。
 
