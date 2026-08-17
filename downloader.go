@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -13,30 +14,77 @@ import (
 
 // 常量
 const (
-	bufferSize       = 64 * 1024        // 拷贝缓冲区 64KB
-	idleTimeout      = 60 * time.Second // 流式读取 60 秒无数据视为挂死
-	requestTimeout   = 30 * time.Second // 建立连接/响应头超时
-	allCooledWait    = 10 * time.Second // 所有源均冷却时的等待时间
-	maxFileDuration  = 5 * time.Minute  // 单文件最大下载时长，超时换源（防慢源占坑）
-	browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+	bufferSize        = 64 * 1024        // 拷贝缓冲区 64KB
+	idleTimeout       = 60 * time.Second // 流式读取 60 秒无数据视为挂死
+	requestTimeout    = 30 * time.Second // 建立连接/响应头超时
+	connectTimeout    = 10 * time.Second // TCP 拨号超时（防坏源卡死 worker 30 秒）
+	allCooledWait     = 10 * time.Second // 所有源均冷却时的等待时间
+	slowCheckInterval = 15 * time.Second // 下载中滑动窗口速度检查间隔
+	// 慢速阈值基准：单连接理论速度 = RATE_LIMIT/CONCURRENCY，实际低于其 halfShare 倍视为慢
+	slowHalfShare    = 0.5
+	slowBaseMBps     = 5.0 // RATE_LIMIT=0（不限速）时单连接低于 5MB/s 视为慢
+	browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
 )
 
-// errFileSlow 单文件下载超时（源过慢）。
-var errFileSlow = errors.New("下载超时（源过慢）")
+// slowSpeedThreshold 固定基准阈值（字节/秒），源池默认慢速判定值；
+// 实际阈值由 newSlowThreshold 按限速与并发动态计算后通过 SetSlowThreshold 设置。
+const slowSpeedThreshold = slowBaseMBps * (1 << 20)
+
+// errFileSlow 单文件下载过慢（源过慢）。
+var errFileSlow = errors.New("下载过慢（源过慢）")
+
+// httpStatusError HTTP 非 2xx 状态码错误，携带状态码供分类处理。
+type httpStatusError struct{ code int }
+
+func (e *httpStatusError) Error() string { return fmt.Sprintf("HTTP 状态码 %d", e.code) }
+
+// permanentStatusCodes 确定性失败状态码：源永久不可用，重试结果不会改变，
+// 触发长冷却（403/404/410/418 等），避免反复撞墙。
+var permanentStatusCodes = map[int]bool{
+	http.StatusForbidden:        true, // 403 镜像站/CDN UA 黑名单等
+	http.StatusNotFound:         true, // 404 文件已下线
+	http.StatusMethodNotAllowed: true, // 405
+	http.StatusGone:             true, // 410
+	http.StatusTeapot:           true, // 418 华为云等对可疑请求的响应
+}
+
+// newSlowThreshold 计算慢速判定阈值（字节/秒）：
+// 限速时取"单连接理论分配带宽的一半"（低于它说明源本身带宽不足，而非限速所致）；
+// 不限速时固定 5MB/s。
+func newSlowThreshold(rateLimitMBps int, concurrency int) float64 {
+	if rateLimitMBps <= 0 || concurrency <= 0 {
+		return slowSpeedThreshold
+	}
+	perConn := float64(rateLimitMBps) * (1 << 20) / float64(concurrency)
+	t := perConn * slowHalfShare
+	if t > slowSpeedThreshold {
+		return slowSpeedThreshold
+	}
+	if t < 256*(1<<10) {
+		return 256 * (1 << 10) // 下限 256KB/s，避免极端配置下阈值过低失去意义
+	}
+	return t
+}
 
 // Downloader 下载执行器。
 type Downloader struct {
-	pool    *SourcePool
-	stats   *Stats
-	cfg     *Config
-	client  *http.Client
-	logger  *log.Logger
-	limiter *Limiter // 全局共享限速器（RATE_LIMIT>0 时非 nil）
+	pool              *SourcePool
+	stats             *Stats
+	cfg               *Config
+	client            *http.Client
+	logger            *log.Logger
+	limiter           *Limiter      // 全局共享限速器（RATE_LIMIT>0 时非 nil）
+	slowThreshold     float64       // 慢速判定阈值（字节/秒），NewDownloader 按限速环境计算
+	slowCheckInterval time.Duration // 滑动窗口慢速检查间隔（测试可注入）
 }
 
 // NewDownloader 创建下载器。
 func NewDownloader(pool *SourcePool, stats *Stats, cfg *Config, logger *log.Logger) *Downloader {
 	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   connectTimeout, // 坏源（不可达 IP）最多卡 10 秒即换源
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
 		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       90 * time.Second,
 		ResponseHeaderTimeout: requestTimeout,
@@ -46,13 +94,17 @@ func NewDownloader(pool *SourcePool, stats *Stats, cfg *Config, logger *log.Logg
 	if cfg.RateLimit > 0 {
 		limiter = newLimiter(float64(cfg.RateLimit) * (1 << 20))
 	}
+	threshold := newSlowThreshold(cfg.RateLimit, cfg.Concurrency)
+	pool.SetSlowThreshold(threshold)
 	return &Downloader{
-		pool:    pool,
-		stats:   stats,
-		cfg:     cfg,
-		client:  &http.Client{Transport: transport},
-		logger:  logger,
-		limiter: limiter,
+		pool:              pool,
+		stats:             stats,
+		cfg:               cfg,
+		client:            &http.Client{Transport: transport},
+		logger:            logger,
+		limiter:           limiter,
+		slowThreshold:     threshold,
+		slowCheckInterval: slowCheckInterval,
 	}
 }
 
@@ -82,6 +134,13 @@ func (d *Downloader) Worker(ctx context.Context, id int) {
 				d.logger.Printf("[worker %d] %s 下载过慢（%.1f MB/s），已换源", id, src.URL, speedMBps(n, elapsed))
 				continue
 			}
+			// 确定性失败（403/404 等）：立即长冷却，不再反复重试
+			var hse *httpStatusError
+			if errors.As(err, &hse) && permanentStatusCodes[hse.code] {
+				d.pool.ReportPermanentFailure(src, err)
+				d.logger.Printf("[worker %d] %s 永久失败: %v，已冷却 %s", id, src.URL, err, permanentCool)
+				continue
+			}
 			d.pool.ReportFailure(src, err)
 			d.logger.Printf("[worker %d] %s 下载失败: %v", id, src.URL, err)
 			continue
@@ -100,6 +159,8 @@ func speedMBps(bytes int64, elapsed time.Duration) float64 {
 }
 
 // downloadOne 下载单个文件并丢弃数据，返回已下载字节数；成功返回 nil 错误。
+// 下载期间每 slowCheckInterval 检查一次滑动窗口速度：窗口平均速度低于阈值
+// 即视为源过慢（返回 errFileSlow 换源）；速度达标则持续下载（大文件可长期占用）。
 func (d *Downloader) downloadOne(ctx context.Context, src *Source) (int64, error) {
 	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -120,7 +181,7 @@ func (d *Downloader) downloadOne(ctx context.Context, src *Source) (int64, error
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) // 尽量排空连接以便复用
-		return 0, fmt.Errorf("HTTP 状态码 %d", resp.StatusCode)
+		return 0, &httpStatusError{code: resp.StatusCode}
 	}
 
 	// 数据读取链：全局限速 -> 空闲超时保护
@@ -135,17 +196,24 @@ func (d *Downloader) downloadOne(ctx context.Context, src *Source) (int64, error
 	d.stats.IncActive()
 	defer d.stats.DecActive()
 
-	dataStart := time.Now()
 	var total int64
 	buf := make([]byte, bufferSize)
+	winStart := time.Now() // 滑动窗口起点
+	var winBytes int64     // 窗口内下载字节
 	for {
-		// 单文件最大下载时长：超时视为源过慢，返回已下载量并换源
-		if time.Since(dataStart) > maxFileDuration {
-			return total, errFileSlow
+		// 滑动窗口慢速检查：窗口内平均速度低于阈值 -> 源过慢换源
+		if time.Since(winStart) >= d.slowCheckInterval {
+			elapsed := time.Since(winStart).Seconds()
+			if elapsed > 0 && float64(winBytes)/elapsed < d.slowThreshold {
+				return total, errFileSlow
+			}
+			winStart = time.Now()
+			winBytes = 0
 		}
 		n, rerr := r.Read(buf)
 		if n > 0 {
 			total += int64(n)
+			winBytes += int64(n)
 			d.stats.AddBytes(int64(n))
 		}
 		if rerr != nil {

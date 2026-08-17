@@ -2,19 +2,31 @@
 # 用法：将本文件保存为 urls.txt，挂载进容器并设置 URLS_FILE=/app/urls.txt
 # 规则：每行一个 URL，# 开头为注释，空行忽略
 # 提示：优先选用国内可达的大文件（CDN、镜像站），官方更新版本后请替换链接
+#       镜像站（TUNA 等）会拦截旧版/非浏览器 UA，程序已内置新版浏览器 UA
 
-# 腾讯 CDN 游戏安装包（约 2GB）
+# 腾讯 CDN 游戏安装包（约 2GB，动态版本）
 https://dlied4.myapp.com/myapp/1104466820/cos.release-40109/10040714_com.tencent.tmgp.sgame_a2480356_8.2.1.9_F0BvnI.apk
 
 # 阿里 CDN 学习强国 APK（约 280MB）
 https://wirelesscdn-download.xuexi.cn/publish/xuexi_android/latest/xuexi_android_10002068.apk
 
-# 清华 TUNA / 华为云镜像 Ubuntu ISO（约 6GB，注意版本号会更新）
-https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/24.04/ubuntu-24.04.4-desktop-amd64.iso
+# 腾讯 CDN 微信 PC 安装包（动态版本）
+https://dldir1v6.qq.com/weixin/Windows/WeChatSetup.exe
+
+# 中国移动云盘大文件（约 2.4GB，长期稳定）
+https://yun.mcloud.139.com/hongseyunpan/2.43G.zip
+
+# 字节跳动 CDN 视频（朝夕光年，约 49MB）
+https://lf5-j1gamecdn-cn.dailygn.com/obj/lf-game-lf/gdl_app_2682/1233880772355.mp4
+
+# 网易镜像 Ubuntu ISO（约 6GB，注意版本号会更新）
+https://mirrors.163.com/ubuntu-releases/24.04/ubuntu-24.04.4-desktop-amd64.iso
+
+# 腾讯云镜像 Debian DVD ISO（约 4GB）
+https://mirrors.cloud.tencent.com/debian-cd/current/amd64/iso-dvd/debian-12.7.0-amd64-DVD-1.iso
+
+# 华为云镜像 Ubuntu ISO（约 6GB）
 https://mirrors.huaweicloud.com/ubuntu-releases/24.04/ubuntu-24.04.4-desktop-amd64.iso
 
-# 浙江大学测速文件（1000MB）
-http://speedtest.zju.edu.cn/1000M
-
-# Cloudflare 官方测速（1GB，部分网络可达，作为备用）
-https://speed.cloudflare.com/__down?during=download&bytes=1073741824
+# 浙江大学测速文件（1000MB，仅教育网可达，普通宽带/云服务器不可用）
+# http://speedtest.zju.edu.cn/1000M
