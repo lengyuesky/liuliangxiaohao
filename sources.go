@@ -10,19 +10,13 @@ import (
 	"time"
 )
 
-// defaultURLs 内置下载源列表，均为中国大陆网络实测可达的 CDN/镜像站大文件。
+// defaultURLs 内置下载源列表，均为实测可达且速度充足的国内 CDN/镜像站大文件。
 // 说明：版本类链接（ISO）官方更新后可能失效，可通过 URLS_FILE 自定义替换；
-// 安装包类链接（微信/QQ音乐等）为动态版本，URL 长期稳定。
+// 安装包类链接（QQ音乐等）为动态版本，URL 长期稳定。
+// 程序内置慢源自动冷却：连续 2 次下载速度低于阈值（5MB/s）的源会被冷却 30 分钟。
 var defaultURLs = []string{
-	// ---- 商业 CDN 安装包（速度快、URL 稳定）----
-	// 腾讯 CDN，游戏安装包约 2GB，多线路自适应
-	"https://dlied4.myapp.com/myapp/1104466820/cos.release-40109/10040714_com.tencent.tmgp.sgame_a2480356_8.2.1.9_F0BvnI.apk",
 	// 阿里 CDN，学习强国 APK 约 280MB
 	"https://wirelesscdn-download.xuexi.cn/publish/xuexi_android/latest/xuexi_android_10002068.apk",
-	// 腾讯 CDN，微信 PC 安装包（动态版本，URL 长期稳定）
-	"https://dldir1.qq.com/weixin/Windows/WeChatSetup.exe",
-	// 腾讯 CDN 备用线路（微信）
-	"https://dldir1v6.qq.com/weixin/Windows/WeChatSetup.exe",
 	// 腾讯 CDN，QQ 音乐安装包（动态版本）
 	"https://dldir1.qq.com/music/clntupate/QQMusic_Setup.exe",
 
@@ -33,21 +27,22 @@ var defaultURLs = []string{
 	"https://mirrors.huaweicloud.com/ubuntu-releases/24.04/ubuntu-24.04.4-desktop-amd64.iso",
 	// 中科大 USTC 镜像，Ubuntu 24.04 桌面版 ISO
 	"https://mirrors.ustc.edu.cn/ubuntu-releases/24.04/ubuntu-24.04.4-desktop-amd64.iso",
-	// 网易镜像，Ubuntu 24.04 桌面版 ISO
-	"https://mirrors.163.com/ubuntu-releases/24.04/ubuntu-24.04.4-desktop-amd64.iso",
 	// 清华 TUNA 镜像，Debian 13 安装 DVD ISO 约 4GB
 	"https://mirrors.tuna.tsinghua.edu.cn/debian-cd/current/amd64/iso-dvd/debian-13.6.0-amd64-DVD-1.iso",
 	// 华为云镜像，Debian 13 安装 DVD ISO
 	"https://mirrors.huaweicloud.com/debian-cd/current/amd64/iso-dvd/debian-13.6.0-amd64-DVD-1.iso",
-	// 华为云镜像，Rocky Linux 9.5 DVD ISO 约 10GB
-	"https://mirrors.huaweicloud.com/rocky/9.5/isos/x86_64/Rocky-9.5-x86_64-dvd.iso",
 
 	// ---- 测速文件 ----
 	// 浙江大学测速文件 1000MB（教育网）
 	"http://speedtest.zju.edu.cn/1000M",
-	// Cloudflare 官方测速 1GB（部分家庭网络可达，作为备用源）
-	"https://speed.cloudflare.com/__down?during=download&bytes=1073741824",
 }
+
+// 慢源判定常量
+const (
+	slowSpeedThreshold = 5.0 * (1 << 20) // 单次下载平均速度低于 5MB/s 视为慢
+	slowMaxCount       = 2               // 连续 2 次慢下载触发冷却
+	slowCoolDown       = 30 * time.Minute
+)
 
 // Source 单个下载源及其运行状态。
 type Source struct {
@@ -57,6 +52,7 @@ type Source struct {
 	okCount    int64     // 成功次数
 	failCount  int64     // 失败次数
 	lastErr    string    // 最近一次错误
+	slowCount  int       // 连续慢下载次数
 }
 
 // SourcePool 下载源池，负责随机选择与失败冷却。
@@ -129,6 +125,25 @@ func (p *SourcePool) ReportSuccess(s *Source) {
 	s.okCount++
 	s.fails = 0
 	s.lastErr = ""
+}
+
+// ReportSpeed 记录一次完整下载的实测速度（字节/耗时）；连续慢下载触发冷却，
+// 避免慢源长期占坑导致整体速度达不到限速。
+func (p *SourcePool) ReportSpeed(s *Source, bytes int64, elapsed time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if elapsed <= 0 {
+		return
+	}
+	if float64(bytes)/elapsed.Seconds() < slowSpeedThreshold {
+		s.slowCount++
+		if s.slowCount >= slowMaxCount {
+			s.cooledTill = time.Now().Add(slowCoolDown)
+			s.slowCount = 0
+		}
+	} else {
+		s.slowCount = 0
+	}
 }
 
 // ReportFailure 记录一次失败；连续失败达到阈值后进入冷却，冷却时间随轮次递增（翻倍封顶 30 分钟）。

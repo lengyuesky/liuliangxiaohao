@@ -53,7 +53,7 @@ func TestDownloadOneSuccess(t *testing.T) {
 	ctx := context.Background()
 
 	src := pool.Next()
-	if err := dl.downloadOne(ctx, src); err != nil {
+	if _, err := dl.downloadOne(ctx, src); err != nil {
 		t.Fatalf("downloadOne 失败: %v", err)
 	}
 	if got := stats.TotalBytes(); got != size {
@@ -69,7 +69,7 @@ func TestDownloadOneHTTPError(t *testing.T) {
 
 	_, stats, pool, dl := newTestEnv(t, []string{srv.URL})
 	src := pool.Next()
-	if err := dl.downloadOne(context.Background(), src); err == nil {
+	if _, err := dl.downloadOne(context.Background(), src); err == nil {
 		t.Fatal("404 应当报错")
 	}
 	if stats.TotalBytes() != 0 {
@@ -96,7 +96,7 @@ func TestDownloadOneMidStreamCut(t *testing.T) {
 
 	_, stats, pool, dl := newTestEnv(t, []string{srv.URL})
 	src := pool.Next()
-	if err := dl.downloadOne(context.Background(), src); err == nil {
+	if _, err := dl.downloadOne(context.Background(), src); err == nil {
 		t.Fatal("中断的连接应当报错")
 	}
 	if stats.TotalBytes() == 0 {

@@ -148,3 +148,34 @@ func TestLoadURLs(t *testing.T) {
 		t.Error("空文件应当报错")
 	}
 }
+
+func TestReportSpeedSlowCoolDown(t *testing.T) {
+	pool := newSourcePool([]string{"http://a/1"}, 3, time.Minute)
+	src := pool.Next()
+
+	// 快下载不触发冷却
+	pool.ReportSpeed(src, 100*(1<<20), 2*time.Second) // 50MB/s
+	if pool.Next() == nil {
+		t.Fatal("快速下载不应冷却")
+	}
+
+	// 第一次慢下载（4MB/s < 5MB/s 阈值）
+	pool.ReportSpeed(src, 8*(1<<20), 2*time.Second)
+	if pool.Next() == nil {
+		t.Fatal("单次慢下载不应冷却")
+	}
+
+	// 第二次慢下载 -> 触发冷却 30 分钟
+	pool.ReportSpeed(src, 8*(1<<20), 2*time.Second)
+	if pool.Next() != nil {
+		t.Fatal("连续慢下载应触发冷却")
+	}
+
+	// 快速下载应清零慢计数
+	src2 := pool.sources[0]
+	src2.cooledTill = time.Time{} // 手动解除冷却
+	pool.ReportSpeed(src2, 100*(1<<20), 2*time.Second)
+	if pool.Next() == nil {
+		t.Fatal("快下载应清零慢计数并可用")
+	}
+}

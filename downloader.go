@@ -17,8 +17,12 @@ const (
 	idleTimeout      = 60 * time.Second // 流式读取 60 秒无数据视为挂死
 	requestTimeout   = 30 * time.Second // 建立连接/响应头超时
 	allCooledWait    = 10 * time.Second // 所有源均冷却时的等待时间
+	maxFileDuration  = 5 * time.Minute  // 单文件最大下载时长，超时换源（防慢源占坑）
 	browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
+
+// errFileSlow 单文件下载超时（源过慢）。
+var errFileSlow = errors.New("下载超时（源过慢）")
 
 // Downloader 下载执行器。
 type Downloader struct {
@@ -65,27 +69,44 @@ func (d *Downloader) Worker(ctx context.Context, id int) {
 				continue
 			}
 		}
-		err := d.downloadOne(ctx, src)
+		start := time.Now()
+		n, err := d.downloadOne(ctx, src)
+		elapsed := time.Since(start)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
+			}
+			if errors.Is(err, errFileSlow) {
+				// 源过慢：不计失败，但记录速度（连续慢会触发冷却换源）
+				d.pool.ReportSpeed(src, n, elapsed)
+				d.logger.Printf("[worker %d] %s 下载过慢（%.1f MB/s），已换源", id, src.URL, speedMBps(n, elapsed))
+				continue
 			}
 			d.pool.ReportFailure(src, err)
 			d.logger.Printf("[worker %d] %s 下载失败: %v", id, src.URL, err)
 			continue
 		}
 		d.pool.ReportSuccess(src)
+		d.pool.ReportSpeed(src, n, elapsed)
 	}
 }
 
-// downloadOne 下载单个文件并丢弃数据，成功返回 nil。
-func (d *Downloader) downloadOne(ctx context.Context, src *Source) error {
+// speedMBps 计算下载速度（MB/s）。
+func speedMBps(bytes int64, elapsed time.Duration) float64 {
+	if elapsed <= 0 {
+		return 0
+	}
+	return float64(bytes) / (1 << 20) / elapsed.Seconds()
+}
+
+// downloadOne 下载单个文件并丢弃数据，返回已下载字节数；成功返回 nil 错误。
+func (d *Downloader) downloadOne(ctx context.Context, src *Source) (int64, error) {
 	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, src.URL, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("User-Agent", browserUserAgent)
 	req.Header.Set("Accept", "*/*")
@@ -93,13 +114,13 @@ func (d *Downloader) downloadOne(ctx context.Context, src *Source) error {
 
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) // 尽量排空连接以便复用
-		return fmt.Errorf("HTTP 状态码 %d", resp.StatusCode)
+		return 0, fmt.Errorf("HTTP 状态码 %d", resp.StatusCode)
 	}
 
 	// 数据读取链：全局限速 -> 空闲超时保护
@@ -114,20 +135,27 @@ func (d *Downloader) downloadOne(ctx context.Context, src *Source) error {
 	d.stats.IncActive()
 	defer d.stats.DecActive()
 
+	dataStart := time.Now()
+	var total int64
 	buf := make([]byte, bufferSize)
 	for {
+		// 单文件最大下载时长：超时视为源过慢，返回已下载量并换源
+		if time.Since(dataStart) > maxFileDuration {
+			return total, errFileSlow
+		}
 		n, rerr := r.Read(buf)
 		if n > 0 {
+			total += int64(n)
 			d.stats.AddBytes(int64(n))
 		}
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
-				return nil // 正常下载完成
+				return total, nil // 正常下载完成
 			}
 			if errors.Is(rerr, errIdleTimeout) {
-				return fmt.Errorf("连接 %s 无数据，已断开: %w", idleTimeout, rerr)
+				return total, fmt.Errorf("连接 %s 无数据，已断开: %w", idleTimeout, rerr)
 			}
-			return rerr
+			return total, rerr
 		}
 	}
 }
